@@ -303,7 +303,8 @@ provider_chat_completion() {
   local user_message="$4"
   local system_message_path="${5:-}"
   local user_message_path="${6:-}"
-  local name provider_type resource_name endpoint_url base_url request_url token auth_config_file payload_file tmpfile system_message_file user_message_file response_fifo response_reader_pid http_code response_text error_message payload_size response_size connect_timeout total_timeout payload_max_bytes response_max_bytes diagnostic_max_bytes extract_status=0 request_tmpdir='' curl_proto='=https' remove_system_message_file=false
+  local system_message_mode="${7:-override}"
+  local name provider_type resource_name endpoint_url base_url request_url token auth_config_file payload_file tmpfile system_message_file profile_system_file user_message_file response_fifo response_reader_pid http_code response_text error_message payload_size response_size connect_timeout total_timeout payload_max_bytes response_max_bytes diagnostic_max_bytes extract_status=0 request_tmpdir='' curl_proto='=https' remove_system_message_file=false profile_system_message=''
   local -a curl_args=()
 
   require_valid_profile_file "$file" || return 1
@@ -325,12 +326,6 @@ provider_chat_completion() {
   if [ -n "$system_message_path" ] && [ ! -s "$system_message_path" ]; then
     system_message_path=''
   fi
-  if [ -z "$system_message_path" ] && [ -z "$system_message" ]; then
-    system_message=$(provider_system_message_value "$file")
-    if [ -z "$system_message" ]; then
-      system_message=$(model_profile_default_system_message)
-    fi
-  fi
   token=$(read_token "$name") || return 1
   request_tmpdir=$(mktemp -d) || return 1
   register_tmpfile "$request_tmpdir"
@@ -348,16 +343,15 @@ provider_chat_completion() {
   debug_log "Provider type: $provider_type"
   debug_log "Request URL: ${request_url}"
   payload_file="$request_tmpdir/payload.json"
+  profile_system_message=$(provider_system_message_value "$file")
+  profile_system_file="$request_tmpdir/profile-system-message.txt"
+  printf '%s' "$profile_system_message" >"$profile_system_file"
   if [ -n "$system_message_path" ] && [ -s "$system_message_path" ]; then
     system_message_file=$system_message_path
   else
     system_message_file="$request_tmpdir/system-message.txt"
     remove_system_message_file=true
-    if [ -n "$system_message_path" ]; then
-      printf '%s' "$(model_profile_default_system_message)" >"$system_message_file"
-    else
-      printf '%s' "$system_message" >"$system_message_file"
-    fi
+    printf '%s' "$system_message" >"$system_message_file"
   fi
   if [ -n "$user_message_path" ]; then
     user_message_file=$user_message_path
@@ -368,19 +362,60 @@ provider_chat_completion() {
   if provider_uses_responses_api "$provider_type"; then
     jq -n \
       --arg model "$model" \
-      --rawfile instructions "$system_message_file" \
+      --arg system_mode "$system_message_mode" \
+      --arg default_system "$(model_profile_default_system_message)" \
+      --rawfile profile_system "$profile_system_file" \
+      --rawfile caller_system "$system_message_file" \
       --rawfile input "$user_message_file" \
-      '{model: $model, input: $input, stream: true} + (if ($instructions | length) > 0 then {instructions: $instructions} else {} end)' >"$payload_file"
+      '
+        def deduped_systems:
+          map(select(length > 0))
+          | if length == 0 then [$default_system] else . end
+          | reduce .[] as $s ([]; if any(.[]; . == $s) then . else . + [$s] end);
+
+        (
+          if $system_mode == "compose" then [$profile_system, $caller_system]
+          elif ($caller_system | length) > 0 then [$caller_system]
+          elif ($profile_system | length) > 0 then [$profile_system]
+          else [$default_system]
+          end
+          | deduped_systems
+        ) as $systems
+        | {model: $model, input: $input, stream: true, instructions: ($systems | join("\n\n"))}
+      ' >"$payload_file"
   else
     jq -n \
       --arg model "$model" \
-      --rawfile system_message "$system_message_file" \
+      --arg system_mode "$system_message_mode" \
+      --arg default_system "$(model_profile_default_system_message)" \
+      --rawfile profile_system "$profile_system_file" \
+      --rawfile caller_system "$system_message_file" \
       --rawfile user_message "$user_message_file" \
-      '{model: $model, messages: [{role: "system", content: $system_message}, {role: "user", content: $user_message}], stream: true}' >"$payload_file"
+      '
+        def deduped_systems:
+          map(select(length > 0))
+          | if length == 0 then [$default_system] else . end
+          | reduce .[] as $s ([]; if any(.[]; . == $s) then . else . + [$s] end);
+
+        (
+          if $system_mode == "compose" then [$profile_system, $caller_system]
+          elif ($caller_system | length) > 0 then [$caller_system]
+          elif ($profile_system | length) > 0 then [$profile_system]
+          else [$default_system]
+          end
+          | deduped_systems
+        ) as $systems
+        | {
+            model: $model,
+            messages: (($systems | map({role: "system", content: .})) + [{role: "user", content: $user_message}]),
+            stream: true
+          }
+      ' >"$payload_file"
   fi
   if [ "$remove_system_message_file" = true ]; then
     rm -f "$system_message_file"
   fi
+  rm -f "$profile_system_file"
   if [ -z "$user_message_path" ]; then
     rm -f "$user_message_file"
   fi

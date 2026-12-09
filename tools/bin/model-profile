@@ -73,10 +73,10 @@ Ask:
   model-profile ask <profile> --user-message TEXT [--model MODEL] [--system-message TEXT]
   model-profile ask <profile> --message-file PATH [--model MODEL] [--system-message-file PATH]
 
-  A non-empty --system-message or --system-message-file overrides the
-  profile system message. Otherwise the profile system message is used when
-  set, falling back to "You are a helpful assistant." when it is not defined
-  or empty. Create and update prompt for the profile system message.
+  Non-interactive ask sends the profile system message first, followed by
+  any non-empty --system-message or --system-message-file. When neither is
+  set, it falls back to "You are a helpful assistant." Create and update
+  prompt for the profile system message.
 
 Test:
   model-profile test
@@ -1022,7 +1022,7 @@ ask_provider_cli() {
     model=$(default_profile_model "$file") || return 1
   fi
 
-  provider_chat_completion "$file" "$model" "$system_message" "$user_message" "$system_message_file" "$user_message_file"
+  provider_chat_completion "$file" "$model" "$system_message" "$user_message" "$system_message_file" "$user_message_file" compose
 }
 
 ask_provider() {
