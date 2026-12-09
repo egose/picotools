@@ -73,7 +73,7 @@ teardown() {
   local output
 
   write_model_profile_curl_fake
-  printf 'debug-profile\n1\nexample-openai\ngpt-5, gpt-4o\ndebug-token\n' |
+  printf 'debug-profile\n1\nexample-openai\ngpt-5, gpt-4o\n\ndebug-token\n' |
     run_tool create --debug >/dev/null 2>&1
 
   run_tool list --debug >/dev/null
@@ -176,9 +176,9 @@ teardown() {
 @test "profiles and models commands expose saved configuration" {
   local output
 
-  printf 'vision\n2\nexample-vision\nvision, document-intelligence\nvision-secret\n' |
+  printf 'vision\n2\nexample-vision\nvision, document-intelligence\n\nvision-secret\n' |
     run_tool create >/dev/null 2>&1
-  printf 'gemini-main\n3\ngemini-2.5-pro, gemini-2.5-flash\ngemini-secret\n' |
+  printf 'gemini-main\n3\ngemini-2.5-pro, gemini-2.5-flash\n\ngemini-secret\n' |
     run_tool create >/dev/null 2>&1
 
   output=$(run_tool profiles)
@@ -193,7 +193,7 @@ teardown() {
 @test "create reprompts for unsupported provider selections" {
   local output
 
-  output=$(printf 'broken\n9\n1\nexample-openai\ngpt-5, gpt-4o\nsecret\n' | run_tool create 2>&1)
+  output=$(printf 'broken\n9\n1\nexample-openai\ngpt-5, gpt-4o\n\nsecret\n' | run_tool create 2>&1)
 
   assert_contains "$output" 'Provider types:' 'create should show the numbered provider menu'
   assert_contains "$output" '1. Azure OpenAI' 'create should show readable provider labels'

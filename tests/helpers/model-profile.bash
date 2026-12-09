@@ -169,8 +169,9 @@ create_azure_openai_profile() {
   local name="${1:-work-openai}"
   local token="${2:-secret-openai-token}"
   local models="${3:-gpt-5, gpt-4o}"
+  local system_message="${4:-}"
 
-  printf '%s\n1\nexample-openai\n%s\n%s\n' "$name" "$models" "$token" |
+  printf '%s\n1\nexample-openai\n%s\n%s\n%s\n' "$name" "$models" "$system_message" "$token" |
     run_tool create >/dev/null 2>&1
 }
 
@@ -180,6 +181,7 @@ write_model_profile_config() {
   local location="$3"
   local models="${4:-gpt-5}"
   local token="${5:-$MODEL_PROFILE_API_KEY_SENTINEL}"
+  local system_message="${6:-}"
   local file
 
   mkdir -p "$CONFIG_DIR" "$DATA_DIR"
@@ -195,6 +197,9 @@ write_model_profile_config() {
     ;;
   esac
   git config -f "$file" provider.models "$models"
+  if [ -n "$system_message" ]; then
+    git config -f "$file" provider.systemMessage "$system_message"
+  fi
   printf '%s\n' "$token" >"$(token_file_path "$name")"
   chmod 600 "$(token_file_path "$name")"
 }

@@ -16,6 +16,7 @@ write_profile_config() {
   local provider_type="$2"
   local location="$3"
   local models="$4"
+  local system_message="${5:-}"
   local file
 
   mkdir -p "$CONFIG_DIR" "$DATA_DIR"
@@ -31,6 +32,9 @@ write_profile_config() {
     ;;
   esac
   git config -f "$file" provider.models "$models"
+  if [ -n "$system_message" ]; then
+    git config -f "$file" provider.systemMessage "$system_message"
+  fi
   printf '%s\n' "token-$name" >"$(token_file_path "$name")"
   chmod 600 "$(token_file_path "$name")"
 }
@@ -160,6 +164,16 @@ write_profile_config() {
   run "$MODEL_PROFILE_TOOL" models duplicate-key
   assert_eq "$status" 1 'models should reject duplicate managed keys'
 
+  write_profile_config duplicate-system azure-openai example-openai gpt-5 'First system message'
+  git config -f "$(profile_file_path duplicate-system)" --add provider.systemMessage 'Second system message'
+  run "$MODEL_PROFILE_TOOL" models duplicate-system
+  assert_eq "$status" 1 'models should reject duplicate system message keys'
+  assert_contains "$output" 'duplicate managed key' 'duplicate system message should report the schema failure'
+
+  write_profile_config multiline-system azure-openai example-openai gpt-5 $'line one\nline two'
+  run "$MODEL_PROFILE_TOOL" models multiline-system
+  assert_eq "$status" 1 'models should reject multiline system messages'
+
   write_profile_config incompatible custom https://custom.example.com/openai/v1 custom-model
   git config -f "$(profile_file_path incompatible)" provider.resourceName stray-resource
   run "$MODEL_PROFILE_TOOL" models incompatible
@@ -175,7 +189,7 @@ write_profile_config() {
   local input_file output invalid_models
 
   input_file="$TMP_HOME/slashed-models-input"
-  printf 'slashed-models\n1\nexample-openai\nopenai/gpt-5, org/sub-model v2\nsecret\n' >"$input_file"
+  printf 'slashed-models\n1\nexample-openai\nopenai/gpt-5, org/sub-model v2\n\nsecret\n' >"$input_file"
   run "$MODEL_PROFILE_TOOL" create <"$input_file"
   assert_eq "$status" 0 'create should accept model names with single slashes'
   assert_config_value "$(profile_file_path slashed-models)" provider.models 'openai/gpt-5,org/sub-model v2' 'create should store slashed model names'
@@ -186,20 +200,20 @@ write_profile_config() {
 
   for invalid_models in 'gpt-5, bad//model' 'gpt-5, /bad-model' 'gpt-5, bad-model/' 'gpt-5, bad /model' 'gpt-5, bad/ model' 'gpt-5, bad\model' 'gpt-5, bad|model' 'gpt-5, ./model' 'gpt-5, bad/../model'; do
     input_file="$TMP_HOME/bad-slash-models-input"
-    printf 'bad-slash-models\n1\nexample-openai\n%s\nsecret\n' "$invalid_models" >"$input_file"
+    printf 'bad-slash-models\n1\nexample-openai\n%s\n\nsecret\n' "$invalid_models" >"$input_file"
     run "$MODEL_PROFILE_TOOL" create <"$input_file"
     assert_eq "$status" 1 "create should reject invalid slashed model names: $invalid_models"
     assert_file_not_exists "$(profile_file_path bad-slash-models)" "invalid slashed model names should not be saved: $invalid_models"
   done
 
   input_file="$TMP_HOME/tab-models-input"
-  printf 'tab-models\n1\nexample-openai\ngpt-5, bad\tmodel\nsecret\n' >"$input_file"
+  printf 'tab-models\n1\nexample-openai\ngpt-5, bad\tmodel\n\nsecret\n' >"$input_file"
   run "$MODEL_PROFILE_TOOL" create <"$input_file"
   assert_eq "$status" 1 'create should reject model names with tabs'
   assert_file_not_exists "$(profile_file_path tab-models)" 'tabbed model names should not be saved'
 
   input_file="$TMP_HOME/empty-models-input"
-  printf 'empty-models\n1\nexample-openai\n   \nsecret\n' >"$input_file"
+  printf 'empty-models\n1\nexample-openai\n   \n\nsecret\n' >"$input_file"
   run "$MODEL_PROFILE_TOOL" create <"$input_file"
   assert_eq "$status" 1 'create should reject model lists that normalize to empty'
   assert_file_not_exists "$(profile_file_path empty-models)" 'empty normalized model lists should not be saved'
@@ -317,7 +331,7 @@ write_profile_config() {
 @test "externally modified custom endpoint is revalidated before request use" {
   local original_data_dir outside_data_dir
 
-  printf 'custom-main\n4\nhttps://custom.example.com/openai/v1\ncustom-model\ncustom-secret\n' |
+  printf 'custom-main\n4\nhttps://custom.example.com/openai/v1\ncustom-model\n\ncustom-secret\n' |
     run_tool create >/dev/null 2>&1
   git config -f "$(profile_file_path custom-main)" provider.endpointUrl 'http://custom.example.com/openai/v1'
   original_data_dir="$TMP_HOME/original-data-dir"

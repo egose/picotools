@@ -13,6 +13,10 @@ model_profile_http_cleanup_request() {
   fi
 }
 
+model_profile_default_system_message() {
+  printf '%s' 'You are a helpful assistant.'
+}
+
 request_limit_value() {
   local env_name="$1"
   local default_value="$2"
@@ -295,11 +299,11 @@ extract_response_text() {
 provider_chat_completion() {
   local file="$1"
   local model="$2"
-  local system_message="$3"
+  local system_message="${3:-}"
   local user_message="$4"
   local system_message_path="${5:-}"
   local user_message_path="${6:-}"
-  local name provider_type resource_name endpoint_url base_url request_url token auth_config_file payload_file tmpfile system_message_file user_message_file response_fifo response_reader_pid http_code response_text error_message payload_size response_size connect_timeout total_timeout payload_max_bytes response_max_bytes diagnostic_max_bytes extract_status=0 request_tmpdir='' curl_proto='=https'
+  local name provider_type resource_name endpoint_url base_url request_url token auth_config_file payload_file tmpfile system_message_file user_message_file response_fifo response_reader_pid http_code response_text error_message payload_size response_size connect_timeout total_timeout payload_max_bytes response_max_bytes diagnostic_max_bytes extract_status=0 request_tmpdir='' curl_proto='=https' remove_system_message_file=false
   local -a curl_args=()
 
   require_valid_profile_file "$file" || return 1
@@ -318,6 +322,15 @@ provider_chat_completion() {
   diagnostic_max_bytes=$(request_diagnostic_max_bytes) || return 1
   check_message_source_size system "$system_message" "$system_message_path" "$payload_max_bytes" || return 1
   check_message_source_size user "$user_message" "$user_message_path" "$payload_max_bytes" || return 1
+  if [ -n "$system_message_path" ] && [ ! -s "$system_message_path" ]; then
+    system_message_path=''
+  fi
+  if [ -z "$system_message_path" ] && [ -z "$system_message" ]; then
+    system_message=$(provider_system_message_value "$file")
+    if [ -z "$system_message" ]; then
+      system_message=$(model_profile_default_system_message)
+    fi
+  fi
   token=$(read_token "$name") || return 1
   request_tmpdir=$(mktemp -d) || return 1
   register_tmpfile "$request_tmpdir"
@@ -335,11 +348,16 @@ provider_chat_completion() {
   debug_log "Provider type: $provider_type"
   debug_log "Request URL: ${request_url}"
   payload_file="$request_tmpdir/payload.json"
-  if [ -n "$system_message_path" ]; then
+  if [ -n "$system_message_path" ] && [ -s "$system_message_path" ]; then
     system_message_file=$system_message_path
   else
     system_message_file="$request_tmpdir/system-message.txt"
-    printf '%s' "$system_message" >"$system_message_file"
+    remove_system_message_file=true
+    if [ -n "$system_message_path" ]; then
+      printf '%s' "$(model_profile_default_system_message)" >"$system_message_file"
+    else
+      printf '%s' "$system_message" >"$system_message_file"
+    fi
   fi
   if [ -n "$user_message_path" ]; then
     user_message_file=$user_message_path
@@ -360,7 +378,7 @@ provider_chat_completion() {
       --rawfile user_message "$user_message_file" \
       '{model: $model, messages: [{role: "system", content: $system_message}, {role: "user", content: $user_message}], stream: true}' >"$payload_file"
   fi
-  if [ -z "$system_message_path" ]; then
+  if [ "$remove_system_message_file" = true ]; then
     rm -f "$system_message_file"
   fi
   if [ -z "$user_message_path" ]; then

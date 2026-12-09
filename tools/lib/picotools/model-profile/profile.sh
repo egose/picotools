@@ -203,6 +203,11 @@ provider_endpoint_url_value() {
   normalize_endpoint_url_value "$(read_profile_value_optional "$file" provider.endpointUrl)"
 }
 
+provider_system_message_value() {
+  local file="$1"
+  read_profile_value_optional "$file" provider.systemMessage
+}
+
 profile_schema_error() {
   local name="$1"
   local message="$2"
@@ -234,7 +239,7 @@ validate_profile_managed_keys() {
 
   while IFS= read -r key; do
     case "$key" in
-    provider.type | provider.resourcename | provider.endpointurl | provider.models) ;;
+    provider.type | provider.resourcename | provider.endpointurl | provider.models | provider.systemmessage) ;;
     '') ;;
     *)
       profile_schema_error "$name" "unknown managed key '$key'"
@@ -243,7 +248,7 @@ validate_profile_managed_keys() {
     esac
   done <<<"$keys"
 
-  for key in provider.type provider.resourceName provider.endpointUrl provider.models; do
+  for key in provider.type provider.resourceName provider.endpointUrl provider.models provider.systemMessage; do
     count=$(profile_config_key_count "$file" "$key")
     if [ "$count" -gt 1 ]; then
       profile_schema_error "$name" "duplicate managed key '$key'"
@@ -258,7 +263,13 @@ validate_profile_schema_values() {
   local resource_name="$3"
   local endpoint_url="$4"
   local models="$5"
+  local system_message="${6:-}"
   local location_field
+
+  if [[ "$system_message" == *$'\n'* || "$system_message" == *$'\r'* || "$system_message" == *$'\001'* ]]; then
+    profile_schema_error "$name" 'invalid system message'
+    return 1
+  fi
 
   if ! validate_provider_type_value "$provider_type"; then
     profile_schema_error "$name" 'unknown provider type'
@@ -314,9 +325,9 @@ validate_profile_schema_values() {
 
 validate_profile_file_schema() {
   local file="$1"
-  local name provider_type resource_name endpoint_url models
+  local name provider_type resource_name endpoint_url models system_message
 
-  read_valid_profile_record "$file" name provider_type resource_name endpoint_url models
+  read_valid_profile_record "$file" name provider_type resource_name endpoint_url models system_message
 }
 
 read_valid_profile_record() {
@@ -326,14 +337,18 @@ read_valid_profile_record() {
   local resource_name_var="$4"
   local endpoint_url_var="$5"
   local models_var="$6"
+  local system_message_var="${7:-}"
   local record_name config_lines line key value seen=false
-  local record_provider_type='' record_resource_name='' record_endpoint_url='' record_models=''
+  local record_provider_type='' record_resource_name='' record_endpoint_url='' record_models='' record_system_message=''
   local -A key_counts=()
   local -n record_name_ref="$name_var"
   local -n record_provider_type_ref="$provider_type_var"
   local -n record_resource_name_ref="$resource_name_var"
   local -n record_endpoint_url_ref="$endpoint_url_var"
   local -n record_models_ref="$models_var"
+  if [ -n "$system_message_var" ]; then
+    local -n record_system_message_ref="$system_message_var"
+  fi
 
   picotools_require_command git
   record_name=$(profile_name_from_file "$file")
@@ -361,6 +376,9 @@ read_valid_profile_record() {
       ;;
     provider.models)
       record_models=$value
+      ;;
+    provider.systemmessage)
+      record_system_message=$value
       ;;
     *)
       profile_schema_error "$record_name" "unknown managed key '$key'"
@@ -390,12 +408,16 @@ read_valid_profile_record() {
     profile_schema_error "$record_name" "duplicate managed key 'provider.models'"
     return 1
   fi
+  if [ "${key_counts["provider.systemmessage"]:-0}" -gt 1 ]; then
+    profile_schema_error "$record_name" "duplicate managed key 'provider.systemMessage'"
+    return 1
+  fi
 
   record_resource_name=$(trim_spaces "$record_resource_name")
   record_endpoint_url=$(normalize_endpoint_url_value "$record_endpoint_url")
   record_models=$(normalize_models_value "$record_models")
 
-  if ! validate_profile_schema_values "$record_name" "$record_provider_type" "$record_resource_name" "$record_endpoint_url" "$record_models"; then
+  if ! validate_profile_schema_values "$record_name" "$record_provider_type" "$record_resource_name" "$record_endpoint_url" "$record_models" "$record_system_message"; then
     return 1
   fi
 
@@ -409,6 +431,10 @@ read_valid_profile_record() {
   record_endpoint_url_ref=$record_endpoint_url
   # shellcheck disable=SC2034 # Nameref assignments write the caller-owned output variables.
   record_models_ref=$record_models
+  if [ -n "$system_message_var" ]; then
+    # shellcheck disable=SC2034 # Nameref assignments write the caller-owned output variables.
+    record_system_message_ref=$record_system_message
+  fi
 }
 
 require_valid_profile_file() {
@@ -640,12 +666,13 @@ publish_profile_transaction() {
   local resource_name="$4"
   local endpoint_url="$5"
   local models="$6"
-  local token_action="$7"
-  local token="${8:-}"
+  local system_message="$7"
+  local token_action="$8"
+  local token="${9:-}"
   local profile_candidate profile_backup token_candidate='' token_backup='' token_path=''
   local old_profile_exists=false old_token_exists=false token_status
 
-  if ! validate_profile_schema_values "$name" "$provider_type" "$resource_name" "$endpoint_url" "$models"; then
+  if ! validate_profile_schema_values "$name" "$provider_type" "$resource_name" "$endpoint_url" "$models" "$system_message"; then
     return 1
   fi
 
@@ -661,6 +688,9 @@ publish_profile_transaction() {
   fi
   if [ -n "$models" ]; then
     write_profile_value "$profile_candidate" provider.models "$models" || return 1
+  fi
+  if [ -n "$system_message" ]; then
+    write_profile_value "$profile_candidate" provider.systemMessage "$system_message" || return 1
   fi
   validate_profile_file_schema "$profile_candidate" || return 1
   transaction_maybe_fail profile-candidate || return 1

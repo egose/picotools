@@ -24,6 +24,7 @@ teardown() {
   assert_config_value "$profile_file" provider.type 'azure-openai' 'config should store the provider type'
   assert_config_value "$profile_file" provider.resourceName 'example-openai' 'config should store the resource name'
   assert_config_value "$profile_file" provider.models 'gpt-5,gpt-4o' 'config should store the normalized model list'
+  assert_config_value "$profile_file" provider.systemMessage 'You are a helpful assistant.' 'config should store the prompted system message default'
 
   output=$(run_tool list)
   assert_contains "$output" '| # ' 'list should include the row index column'
@@ -42,6 +43,8 @@ teardown() {
   assert_contains "$detail_output" 'https://example-openai.openai.azure.com/' 'read should show the generated Azure OpenAI endpoint'
   assert_contains "$detail_output" 'Models' 'read should show the models field'
   assert_contains "$detail_output" 'gpt-5,gpt-4o' 'read should show the normalized model list'
+  assert_contains "$detail_output" 'System Message' 'read should show the system message field'
+  assert_contains "$detail_output" 'You are a helpful assistant.' 'read should show the stored system message'
   assert_contains "$detail_output" 'Token Stored' 'read should show the token stored field'
   assert_contains "$detail_output" 'yes' 'read should show that the token is stored'
   assert_contains "$detail_output" "$profile_file" 'read should show the config path'
@@ -54,7 +57,7 @@ teardown() {
 
   profile_file="$(profile_file_path normalized-models)"
 
-  printf 'normalized-models\n1\nexample-openai\ngpt-5, gpt-4o ,  o3-mini\nsecret-openai-token\n' |
+  printf 'normalized-models\n1\nexample-openai\ngpt-5, gpt-4o ,  o3-mini\n\nsecret-openai-token\n' |
     run_tool create >/dev/null 2>&1
 
   assert_config_value "$profile_file" provider.models 'gpt-5,gpt-4o,o3-mini' 'create should trim whitespace around comma-separated model names'
@@ -66,13 +69,13 @@ teardown() {
 @test "create supports azure-cognitive-services, gemini, and custom" {
   local output
 
-  printf 'vision\n2\nexample-vision\nvision, document-intelligence\nvision-secret\n' |
+  printf 'vision\n2\nexample-vision\nvision, document-intelligence\n\nvision-secret\n' |
     run_tool create >/dev/null 2>&1
-  printf 'gemini-main\n3\ngemini-2.5-pro, gemini-2.5-flash\ngemini-secret\n' |
+  printf 'gemini-main\n3\ngemini-2.5-pro, gemini-2.5-flash\n\ngemini-secret\n' |
     run_tool create >/dev/null 2>&1
-  printf 'custom-main\n4\nhttps://custom.example.com/openai/v1\ncustom-model, custom-model-2\ncustom-secret\n' |
+  printf 'custom-main\n4\nhttps://custom.example.com/openai/v1\ncustom-model, custom-model-2\n\ncustom-secret\n' |
     run_tool create >/dev/null 2>&1
-  printf 'responses-main\n5\nhttps://responses.example.com/openai/v1\nresponses-model\nresponses-secret\n' |
+  printf 'responses-main\n5\nhttps://responses.example.com/openai/v1\nresponses-model\n\nresponses-secret\n' |
     run_tool create >/dev/null 2>&1
 
   assert_config_value "$(profile_file_path vision)" provider.type 'azure-cognitive-services' 'create should support azure-cognitive-services'
@@ -133,19 +136,20 @@ teardown() {
   profile_file="$(profile_file_path work-openai)"
   token_file="$(token_file_path work-openai)"
 
-  printf '1\n4\nhttps://custom.example.com/openai/v1\ncustom-model-1, custom-model-2\ny\nreplacement-token\n' | run_tool update >/dev/null 2>&1
+  printf '1\n4\nhttps://custom.example.com/openai/v1\ncustom-model-1, custom-model-2\nUpdated profile instructions\ny\nreplacement-token\n' | run_tool update >/dev/null 2>&1
 
   assert_config_value "$profile_file" provider.type 'custom' 'update should allow changing the provider type'
   assert_eq "$(git config -f "$profile_file" --get provider.resourceName 2>/dev/null || true)" '' 'update should remove resourceName when unused by the new provider type'
   assert_config_value "$profile_file" provider.endpointUrl 'https://custom.example.com/openai/v1/' 'update should store the custom endpoint URL'
   assert_config_value "$profile_file" provider.models 'custom-model-1,custom-model-2' 'update should store the normalized model list'
+  assert_config_value "$profile_file" provider.systemMessage 'Updated profile instructions' 'update should store the prompted system message'
   assert_secret_eq "$(<"$token_file")" 'replacement-token' 'update should replace the stored token when requested'
 }
 
 @test "delete removes profile metadata and token" {
   local profile_file token_file
 
-  printf 'gemini-main\n3\ngemini-2.5-pro, gemini-2.5-flash\ngemini-secret\n' |
+  printf 'gemini-main\n3\ngemini-2.5-pro, gemini-2.5-flash\n\ngemini-secret\n' |
     run_tool create >/dev/null 2>&1
 
   profile_file="$(profile_file_path gemini-main)"
@@ -192,12 +196,12 @@ teardown() {
   assert_eq "$status" 1 'test should fail closed for a symlinked credential directory'
 
   input_file="$TMP_HOME/create-input"
-  printf 'new-profile\n3\ngemini-model\nnew-token-value\n' >"$input_file"
+  printf 'new-profile\n3\ngemini-model\n\nnew-token-value\n' >"$input_file"
   run "$MODEL_PROFILE_TOOL" create <"$input_file"
   assert_eq "$status" 1 'create should reject a symlinked credential directory'
 
   input_file="$TMP_HOME/update-input"
-  printf '1\n1\nexample-openai\ngpt-5\ny\nreplacement-token-value\n' >"$input_file"
+  printf '1\n1\nexample-openai\ngpt-5\n\ny\nreplacement-token-value\n' >"$input_file"
   run "$MODEL_PROFILE_TOOL" update <"$input_file"
   assert_eq "$status" 1 'update should reject a symlinked credential directory when writing credentials'
 
@@ -229,7 +233,7 @@ teardown() {
   assert_eq "$status" 1 'ask should fail closed for a symlinked credential file'
 
   input_file="$TMP_HOME/update-input"
-  printf '1\n1\nexample-openai\ngpt-5\ny\nreplacement-token-value\n' >"$input_file"
+  printf '1\n1\nexample-openai\ngpt-5\n\ny\nreplacement-token-value\n' >"$input_file"
   run "$MODEL_PROFILE_TOOL" update <"$input_file"
   assert_eq "$status" 1 'update should reject a symlinked credential file'
   assert_secret_eq "$(<"$outside_token")" 'outside-token-value' 'update should not modify an outside credential through a symlink'
@@ -250,7 +254,7 @@ teardown() {
   ln "$token_file" "$peer_file"
 
   input_file="$TMP_HOME/update-input"
-  printf '1\n1\nexample-openai\ngpt-5\ny\nreplacement-token-value\n' >"$input_file"
+  printf '1\n1\nexample-openai\ngpt-5\n\ny\nreplacement-token-value\n' >"$input_file"
   run "$MODEL_PROFILE_TOOL" update <"$input_file"
   assert_eq "$status" 1 'update should reject a hard-linked credential file'
   assert_secret_eq "$(<"$peer_file")" 'stored-token-value' 'hard-linked peer content should remain unchanged'
@@ -283,7 +287,7 @@ teardown() {
   assert_eq "$status" 1 'ask should fail closed for a permissive credential file'
 
   input_file="$TMP_HOME/update-input"
-  printf '1\n1\nexample-openai\ngpt-5\ny\nreplacement-token-value\n' >"$input_file"
+  printf '1\n1\nexample-openai\ngpt-5\n\ny\nreplacement-token-value\n' >"$input_file"
   run "$MODEL_PROFILE_TOOL" update <"$input_file"
   assert_eq "$status" 0 'explicit credential write should repair safe permissive storage'
   assert_file_mode "$DATA_DIR" 700 'credential directory should be repaired during explicit write'
@@ -333,7 +337,7 @@ EOF
   chmod +x "$fake_bin/mv"
 
   input_file="$TMP_HOME/update-input"
-  printf '1\n1\nexample-openai\ngpt-5\ny\nreplacement-token-value\n' >"$input_file"
+  printf '1\n1\nexample-openai\ngpt-5\n\ny\nreplacement-token-value\n' >"$input_file"
   run env PATH="$fake_bin:$PATH" "$MODEL_PROFILE_TOOL" update <"$input_file"
   assert_eq "$status" 1 'update should fail when atomic replacement fails'
   assert_secret_eq "$(<"$token_file")" 'stored-token-value' 'failed replacement should preserve the previous complete credential'
@@ -348,7 +352,7 @@ EOF
   for step in "${steps[@]}"; do
     name="create-fails-${step}"
     input_file="$TMP_HOME/${name}-input"
-    printf '%s\n1\nexample-openai\ngpt-5\nnew-token\n' "$name" >"$input_file"
+    printf '%s\n1\nexample-openai\ngpt-5\n\nnew-token\n' "$name" >"$input_file"
 
     run env MODEL_PROFILE_FAIL_TRANSACTION_STEP="$step" "$MODEL_PROFILE_TOOL" create <"$input_file"
     assert_eq "$status" 1 "create should fail at injected step $step"
@@ -368,7 +372,7 @@ EOF
     profile_file="$(profile_file_path work-openai)"
     token_file="$(token_file_path work-openai)"
     input_file="$TMP_HOME/update-${step}-input"
-    printf '1\n4\nhttps://custom.example.com/openai/v1\ncustom-model\ny\nnew-custom-token\n' >"$input_file"
+    printf '1\n4\nhttps://custom.example.com/openai/v1\ncustom-model\n\ny\nnew-custom-token\n' >"$input_file"
 
     run env MODEL_PROFILE_FAIL_TRANSACTION_STEP="$step" "$MODEL_PROFILE_TOOL" update <"$input_file"
     assert_eq "$status" 1 "update should fail at injected step $step"
@@ -388,7 +392,7 @@ EOF
   profile_file="$(profile_file_path work-openai)"
   token_file="$(token_file_path work-openai)"
   input_file="$TMP_HOME/update-eof-input"
-  printf '1\n4\nhttps://custom.example.com/openai/v1\ncustom-model\ny\n' >"$input_file"
+  printf '1\n4\nhttps://custom.example.com/openai/v1\ncustom-model\n\ny\n' >"$input_file"
 
   run "$MODEL_PROFILE_TOOL" update <"$input_file"
   assert_eq "$status" 1 'update should fail when token input reaches EOF'
@@ -405,7 +409,7 @@ EOF
   profile_file="$(profile_file_path work-openai)"
   token_file="$(token_file_path work-openai)"
   input_file="$TMP_HOME/update-signal-input"
-  printf '1\n4\nhttps://custom.example.com/openai/v1\ncustom-model\ny\nnew-custom-token\n' >"$input_file"
+  printf '1\n4\nhttps://custom.example.com/openai/v1\ncustom-model\n\ny\nnew-custom-token\n' >"$input_file"
 
   run env MODEL_PROFILE_FAIL_TRANSACTION_STEP=signal:profile-publish "$MODEL_PROFILE_TOOL" update <"$input_file"
   [ "$status" -ne 0 ] || fail 'signalled update should fail'
