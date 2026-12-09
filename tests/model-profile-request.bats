@@ -72,8 +72,9 @@ chat_payload_size() {
     run_tool ask work-openai --model gpt-4o --system-message "$system_message" --message "$user_message")
 
   assert_eq "$output" 'special answer' 'ask should print the response text for special-character prompts'
-  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' "$system_message" 'system message should round-trip through generated JSON exactly'
-  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' "$user_message" 'user message should round-trip through generated JSON exactly'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a helpful assistant.' 'profile system message should be sent first'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' "$system_message" 'caller system message should round-trip through generated JSON exactly as the second system message'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[2].content' "$user_message" 'user message should round-trip through generated JSON exactly'
   read_curl_args "$MODEL_PROFILE_CURL_PUBLIC_ARGS_NUL_LOG"
   assert_no_curl_arg_contains "$MODEL_PROFILE_API_KEY_SENTINEL" "$MODEL_PROFILE_CURL_PUBLIC_ARGS_NUL_LOG"
 }
@@ -171,8 +172,9 @@ chat_payload_size() {
     run_tool ask work-openai --model gpt-4o --system-message-file "$system_message_file" --message-file "$user_message_file")
 
   assert_eq "$output" 'file answer' 'ask should print the response text when reading prompt files'
-  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'System message loaded from file' 'ask should load the system message from a file'
-  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'User message loaded from file' 'ask should load the user message from a file'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a helpful assistant.' 'profile system message should be sent before the file system message'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'System message loaded from file' 'ask should load the caller system message from a file as the second system message'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[2].content' 'User message loaded from file' 'ask should load the user message from a file'
   read_curl_args
   assert_curl_request_temp_files_removed
 }
@@ -197,7 +199,7 @@ chat_payload_size() {
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a helpful assistant.' 'empty system message file should use the default'
 }
 
-@test "ask uses profile system message unless a CLI override is non-empty" {
+@test "ask sends profile system message first and CLI system message second" {
   local empty_system_file custom_system_file output
 
   empty_system_file="$TMP_HOME/empty-profile-system.txt"
@@ -228,14 +230,18 @@ chat_payload_size() {
   output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
     MODEL_PROFILE_CURL_RESPONSE_BODY='{"choices":[{"message":{"content":"cli override answer"}}]}' \
     run_tool ask work-openai --model gpt-4o --system-message 'CLI instructions' --message 'Hello CLI override')
-  assert_eq "$output" 'cli override answer' 'ask should complete with a CLI system override'
-  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'CLI instructions' 'non-empty CLI system should override the profile system message'
+  assert_eq "$output" 'cli override answer' 'ask should complete with a CLI system message'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'Profile instructions' 'profile system message should be sent first'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'CLI instructions' 'non-empty CLI system should be sent second after the profile system message'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[2].content' 'Hello CLI override' 'user message should follow both system messages'
 
   output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
     MODEL_PROFILE_CURL_RESPONSE_BODY='{"choices":[{"message":{"content":"file override answer"}}]}' \
     run_tool ask work-openai --model gpt-4o --system-message-file "$custom_system_file" --message 'Hello file override')
-  assert_eq "$output" 'file override answer' 'ask should complete with a CLI system file override'
-  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'File override instructions' 'non-empty CLI system file should override the profile system message'
+  assert_eq "$output" 'file override answer' 'ask should complete with a CLI system file'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'Profile instructions' 'profile system message should precede the CLI system file'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'File override instructions' 'non-empty CLI system file should be sent second after the profile system message'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[2].content' 'Hello file override' 'user message should follow both system messages'
 }
 
 @test "message files must be safe readable regular files" {
@@ -369,8 +375,9 @@ chat_payload_size() {
   assert_eq "$(<"$MODEL_PROFILE_CURL_URL_LOG")" 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' 'ask should use the Gemini OpenAI-compatible base URL'
   assert_secret_eq "$(<"$MODEL_PROFILE_CURL_AUTH_LOG")" 'Authorization: Bearer gemini-secret' 'ask should send the Gemini API key as a bearer token'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.model' 'gemini-2.5-pro' 'ask should default to the first configured model'
-  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'Talk like a pirate' 'ask should send the custom system message'
-  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'Hello Gemini' 'ask should send the prompted user message'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a helpful assistant.' 'ask should send the profile system message first'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'Talk like a pirate' 'ask should send the caller system message second'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[2].content' 'Hello Gemini' 'ask should send the prompted user message'
 }
 
 @test "ask sends chat completion to custom endpoint" {
@@ -422,7 +429,7 @@ chat_payload_size() {
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.model' 'responses-model-2' 'ask should send the selected responses model'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'responses ask should request streaming by default'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.input' 'Hello Responses' 'ask should send the prompted user message as input'
-  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.instructions' 'Be terse' 'ask should send the system message as instructions'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.instructions' $'You are a helpful assistant.\n\nBe terse' 'ask should combine profile and caller system messages in instructions, profile first'
 }
 
 @test "ask joins multiple responses output text parts and defaults empty instructions" {
