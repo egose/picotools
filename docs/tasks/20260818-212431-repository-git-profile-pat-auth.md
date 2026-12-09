@@ -56,7 +56,7 @@ The completed authentication precedence must be:
 - `git-commit` currently discovers named `git-api` profiles directly from `${XDG_DATA_HOME:-$HOME/.local/share}/git-api/profiles`, saves one optional profile globally, and forwards only `--profile` (`tools/bin/git-commit:95-109`, `tools/bin/git-commit:141-161`, `tools/bin/git-commit:259-281`).
 - `git-commit` loads the optional `git-api.profile` before all PR-related calls (`tools/bin/git-commit:1800-1849`).
 - Existing coverage verifies the configured fallback profile is passed to both default-branch and PR calls (`tests/git-commit.bats:2077-2107`).
-- The repository's Bash conventions require matching Bats coverage, `bash -n`, all Bats tests, shellcheck/pre-commit, and two-space shfmt formatting (`.opencode/skills/bash-tool-conventions/SKILL.md:132-143`).
+- The repository Bash tool conventions require matching Bats coverage, `bash -n`, all Bats tests, shellcheck/pre-commit, and two-space shfmt formatting.
 
 ## Baseline Verification
 

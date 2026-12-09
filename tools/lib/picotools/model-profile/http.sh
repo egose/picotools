@@ -166,6 +166,132 @@ sanitize_diagnostic_value() {
     head -c "$max_bytes" || true
 }
 
+response_uses_streaming() {
+  local file="$1"
+
+  grep -q '^data:' "$file"
+}
+
+stream_response_envelope() {
+  local file="$1"
+  local provider_type="$2"
+  local kind='chat'
+
+  if provider_uses_responses_api "$provider_type"; then
+    kind='responses'
+  fi
+
+  jq -R -s --arg kind "$kind" '
+    def stream_error:
+      if (.error | type) == "object" then (.error.message // empty)
+      elif (.error | type) == "string" then .error
+      elif .type == "error" then (.message // .error.message // "streamed response failed")
+      else empty
+      end;
+
+    def content_text:
+      if type == "string" then .
+      elif type == "array" then (map((if type == "object" then (.text // .content // empty) else empty end) | select(type == "string")) | join(""))
+      else ""
+      end;
+
+    def responses_fallback_text:
+      (first(.[] | .response? // empty) // {}) as $resp
+      | ($resp.output_text // ([($resp.output[]? | select(.type == "message") | .content[]? | select(.type == "output_text" or .type == "refusal") | (.text // .refusal // empty))] | join("\n")));
+
+    (
+      split("\n")
+      | map(sub("\r$"; ""))
+      | reduce .[] as $line ({events: [], current: []};
+          if ($line | startswith("data:")) then
+            .current += [($line | sub("^data:"; "") | sub("^ "; ""))]
+          elif $line == "" then
+            if (.current | length) > 0 then
+              .events += [.current | join("\n")] | .current = []
+            else .
+            end
+          else .
+          end
+        )
+      | .events + (if (.current | length) > 0 then [.current | join("\n")] else [] end)
+      | map(select(. != "[DONE]") | try fromjson catch {__malformed_stream_event: true})
+    ) as $events
+    | ([$events[] | stream_error]) as $errors
+    | ($events | any((type == "object") and has("__malformed_stream_event"))) as $malformed
+    | if ($errors | length) > 0 then
+        {error: $errors[0]}
+      elif $malformed then
+        {error: "malformed streamed response"}
+      elif $kind == "responses" then
+        {
+          text: (
+            ([$events[] | select(.type == "response.output_text.delta" or .type == "response.refusal.delta") | (.delta // "") | select(type == "string")] | join(""))
+            | if . == "" then ($events | responses_fallback_text) else . end
+          )
+        }
+      else
+        {
+          text: (
+            [$events[] | .choices[]? | ((.delta.content // .message.content // .text // "") | content_text)]
+            | join("")
+          )
+        }
+      end
+  ' "$file"
+}
+
+response_error_message() {
+  local file="$1"
+  local provider_type="$2"
+  local envelope=''
+
+  if response_uses_streaming "$file"; then
+    if ! envelope=$(stream_response_envelope "$file" "$provider_type" 2>/dev/null); then
+      return 0
+    fi
+    printf '%s' "$envelope" | jq -r '.error // empty'
+  else
+    jq -r '.error.message // .message // empty' <"$file" 2>/dev/null || true
+  fi
+}
+
+extract_stream_response_text() {
+  local file="$1"
+  local provider_type="$2"
+  local diagnostic_max_bytes="$3"
+  local envelope='' stream_error=''
+
+  if ! envelope=$(stream_response_envelope "$file" "$provider_type"); then
+    return 1
+  fi
+
+  stream_error=$(printf '%s' "$envelope" | jq -r '.error // empty')
+  if [ -n "$stream_error" ]; then
+    stream_error=$(sanitize_diagnostic_value "$stream_error" "$diagnostic_max_bytes")
+    if [ -z "$stream_error" ]; then
+      stream_error='streamed response failed'
+    fi
+    printf 'Error: %s\n' "$stream_error" >&2
+    return 1
+  fi
+
+  printf '%s' "$envelope" | jq -r '.text // empty'
+}
+
+extract_response_text() {
+  local file="$1"
+  local provider_type="$2"
+  local diagnostic_max_bytes="$3"
+
+  if response_uses_streaming "$file"; then
+    extract_stream_response_text "$file" "$provider_type" "$diagnostic_max_bytes"
+  elif provider_uses_responses_api "$provider_type"; then
+    jq -r '.output_text // ([.output[]? | select(.type == "message") | .content[]? | select(.type == "output_text" or .type == "refusal") | (.text // .refusal // empty)] | join("\n")) // empty' <"$file"
+  else
+    jq -r '.choices[0].message.content // empty' <"$file"
+  fi
+}
+
 provider_chat_completion() {
   local file="$1"
   local model="$2"
@@ -173,7 +299,7 @@ provider_chat_completion() {
   local user_message="$4"
   local system_message_path="${5:-}"
   local user_message_path="${6:-}"
-  local name provider_type resource_name endpoint_url base_url request_url token auth_config_file payload_file tmpfile system_message_file user_message_file response_fifo response_reader_pid http_code response_text error_message payload_size response_size connect_timeout total_timeout payload_max_bytes response_max_bytes diagnostic_max_bytes request_tmpdir='' curl_proto='=https'
+  local name provider_type resource_name endpoint_url base_url request_url token auth_config_file payload_file tmpfile system_message_file user_message_file response_fifo response_reader_pid http_code response_text error_message payload_size response_size connect_timeout total_timeout payload_max_bytes response_max_bytes diagnostic_max_bytes extract_status=0 request_tmpdir='' curl_proto='=https'
   local -a curl_args=()
 
   require_valid_profile_file "$file" || return 1
@@ -226,13 +352,13 @@ provider_chat_completion() {
       --arg model "$model" \
       --rawfile instructions "$system_message_file" \
       --rawfile input "$user_message_file" \
-      '{model: $model, input: $input} + (if ($instructions | length) > 0 then {instructions: $instructions} else {} end)' >"$payload_file"
+      '{model: $model, input: $input, stream: true} + (if ($instructions | length) > 0 then {instructions: $instructions} else {} end)' >"$payload_file"
   else
     jq -n \
       --arg model "$model" \
       --rawfile system_message "$system_message_file" \
       --rawfile user_message "$user_message_file" \
-      '{model: $model, messages: [{role: "system", content: $system_message}, {role: "user", content: $user_message}]}' >"$payload_file"
+      '{model: $model, messages: [{role: "system", content: $system_message}, {role: "user", content: $user_message}], stream: true}' >"$payload_file"
   fi
   if [ -z "$system_message_path" ]; then
     rm -f "$system_message_file"
@@ -300,7 +426,7 @@ provider_chat_completion() {
   fi
 
   if [[ "$http_code" != 2* ]]; then
-    error_message=$(jq -r '.error.message // .message // empty' <"$tmpfile" 2>/dev/null || true)
+    error_message=$(response_error_message "$tmpfile" "$provider_type" || true)
     rm -f "$tmpfile"
     if [ -n "$error_message" ]; then
       error_message=$(sanitize_diagnostic_value "$error_message" "$diagnostic_max_bytes")
@@ -312,10 +438,10 @@ provider_chat_completion() {
     return 1
   fi
 
-  if provider_uses_responses_api "$provider_type"; then
-    response_text=$(jq -r '.output_text // ([.output[]? | select(.type == "message") | .content[]? | select(.type == "output_text" or .type == "refusal") | (.text // .refusal // empty)] | join("\n")) // empty' <"$tmpfile")
-  else
-    response_text=$(jq -r '.choices[0].message.content // empty' <"$tmpfile")
+  response_text=$(extract_response_text "$tmpfile" "$provider_type" "$diagnostic_max_bytes") || extract_status=$?
+  if [ "$extract_status" -ne 0 ]; then
+    model_profile_http_cleanup_request "$request_tmpdir"
+    return "$extract_status"
   fi
   response_size=$(wc -c <"$tmpfile")
   rm -f "$tmpfile"

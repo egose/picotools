@@ -34,7 +34,7 @@ chat_payload_size() {
     --arg model "$model" \
     --rawfile system_message "$system_message_file" \
     --rawfile user_message "$user_message_file" \
-    '{model: $model, messages: [{role: "system", content: $system_message}, {role: "user", content: $user_message}]}' >"$payload_file"
+    '{model: $model, messages: [{role: "system", content: $system_message}, {role: "user", content: $user_message}], stream: true}' >"$payload_file"
   size=$(wc -c <"$payload_file")
   rm -f "$system_message_file" "$user_message_file" "$payload_file"
   printf '%s\n' "$size"
@@ -53,6 +53,7 @@ chat_payload_size() {
   assert_eq "$(<"$MODEL_PROFILE_CURL_URL_LOG")" 'https://example-openai.openai.azure.com/openai/v1/chat/completions' 'ask should use the Azure OpenAI base URL'
   assert_secret_eq "$(<"$MODEL_PROFILE_CURL_AUTH_LOG")" 'Authorization: Bearer secret-openai-token' 'ask should send the stored API key as a bearer token'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.model' 'gpt-4o' 'ask should send the selected model'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'ask should request streaming by default'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a helpful assistant.' 'ask should send the default system message'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'Hello from test' 'ask should send the prompted user message'
   read_curl_args
@@ -151,6 +152,7 @@ chat_payload_size() {
   assert_eq "$(<"$MODEL_PROFILE_CURL_URL_LOG")" 'https://example-openai.openai.azure.com/openai/v1/chat/completions' 'test should use the provider chat completions endpoint'
   assert_secret_eq "$(<"$MODEL_PROFILE_CURL_AUTH_LOG")" 'Authorization: Bearer secret-openai-token' 'test should send the stored API key as a bearer token'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.model' 'gpt-5' 'test should use the default configured model when --model is omitted'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'test should request streaming by default'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a connection test. Reply with the single word OK.' 'test should send the fixed system message'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'Reply with OK.' 'test should send the fixed user message'
 }
@@ -356,6 +358,7 @@ chat_payload_size() {
   assert_eq "$(<"$MODEL_PROFILE_CURL_URL_LOG")" 'https://responses.example.com/openai/v1/responses' 'ask should use the configured responses endpoint URL'
   assert_secret_eq "$(<"$MODEL_PROFILE_CURL_AUTH_LOG")" 'Authorization: Bearer responses-secret' 'ask should send the custom-responses API key as a bearer token'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.model' 'responses-model-2' 'ask should send the selected responses model'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'responses ask should request streaming by default'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.input' 'Hello Responses' 'ask should send the prompted user message as input'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.instructions' 'Be terse' 'ask should send the system message as instructions'
 }
@@ -390,6 +393,64 @@ second part' 'ask should join every responses output text part'
   request_url="$(<"$MODEL_PROFILE_CURL_URL_LOG")"
   assert_eq "$output" 'origin responses answer' 'ask should complete against a responses endpoint with port and path'
   assert_eq "$request_url" 'https://api.responses.example.com:8443/openai/v1//nested/responses' 'ask should append the responses path without replacing the endpoint authority'
+}
+
+@test "ask reassembles streamed chat completion deltas" {
+  local output
+
+  create_azure_openai_profile
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY=$'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\ndata: {"choices":[{"delta":{"content":"streamed "}}]}\n\ndata: {"choices":[{"delta":{"content":"answer"}}]}\n\ndata: {"choices":[],"usage":{"total_tokens":3}}\n\ndata: [DONE]\n' \
+    run_tool ask work-openai --model gpt-4o --message 'Hello from test')
+
+  assert_eq "$output" 'streamed answer' 'ask should reassemble streamed chat deltas into the final response text'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'chat ask should request streaming by default'
+  read_curl_args
+  assert_curl_request_temp_files_removed
+}
+
+@test "ask reassembles streamed responses deltas" {
+  local output
+
+  printf 'responses-main\n5\nhttps://responses.example.com/openai/v1\nresponses-model\nresponses-secret\n' |
+    run_tool create >/dev/null 2>&1
+
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY=$'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"resp"}\n\nevent: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"onse"}\n\ndata: {"type":"response.completed","response":{"id":"resp_test"}}\n\ndata: [DONE]\n' \
+    run_tool ask responses-main --message 'Hello Responses')
+
+  assert_eq "$output" 'response' 'ask should reassemble streamed responses deltas into the final response text'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'responses ask should request streaming by default'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.input' 'Hello Responses' 'streamed responses ask should send the prompted user message as input'
+  read_curl_args
+  assert_curl_request_temp_files_removed
+}
+
+@test "streamed error event inside a successful response fails with its message" {
+  create_azure_openai_profile
+
+  run env PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY=$'data: {"choices":[{"delta":{"content":"partial answer"}}]}\n\ndata: {"error":{"message":"stream exploded"}}\n\ndata: [DONE]\n' \
+    "$MODEL_PROFILE_TOOL" ask work-openai --model gpt-4o --message 'Hello from test'
+
+  assert_eq "$status" 1 'streamed error event should return status 1'
+  assert_contains "$output" 'Error: stream exploded' 'streamed error event should report the server message'
+  assert_not_contains "$output" 'partial answer' 'partial streamed content should not be printed when a later error event arrives'
+  read_curl_args
+  assert_curl_request_temp_files_removed
+}
+
+@test "malformed streamed event fails with a bounded diagnostic" {
+  create_azure_openai_profile
+
+  run env PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY=$'data: {not json}\n\ndata: [DONE]\n' \
+    "$MODEL_PROFILE_TOOL" ask work-openai --model gpt-4o --message 'Hello from test'
+
+  assert_eq "$status" 1 'malformed streamed event should return status 1'
+  assert_contains "$output" 'Error: malformed streamed response' 'malformed streamed event should report a stable diagnostic'
+  read_curl_args
+  assert_curl_request_temp_files_removed
 }
 
 @test "ask CLI defaults to the first configured model" {

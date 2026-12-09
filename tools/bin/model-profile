@@ -92,6 +92,9 @@ Environment:
   MODEL_PROFILE_MAX_DIAGNOSTIC_BYTES=<bytes> Error diagnostic cap, default 4096, max 65536
 
 HTTP policy:
+  Request commands send stream: true by default and reassemble streamed
+  chat-completions or responses deltas; a single JSON response from a provider
+  that ignores streaming is still accepted.
   Requests ignore .curlrc, do not use proxies, use HTTPS (plain HTTP is
   allowed only for localhost and loopback), and do not follow redirects.
   Message files must be readable regular files; symlinks, FIFOs, devices,
