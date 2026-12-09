@@ -800,3 +800,10 @@ Recommended agent allocation:
 - Focused tests can run by domain and the installed archive exercises an operational preview.
 - Performance changes are supported by before/after evidence or explicitly deferred without production churn.
 - Independent review and all repository-correct verification commands pass, with any unrelated pre-existing failure recorded precisely.
+
+## Cleanup Review
+
+Review: 2026-12-09
+- Disposition: retained as a completed historical record; no pending tasks remain in this file.
+- Evidence: HOOK-01 implemented preview-mode preliminary-hook skipping with scoped apply-mode hook execution; STATE-01/PR-01 record fail-safe index isolation and recovery guidance without automatic reset/rollback; PATH-01/PLAN-01 record exact repository-relative path handling. The “Deferred Decisions Requiring Maintainer Input” section above is the pre-implementation planning record, not a current blocker list.
+- Remaining work: none tracked here.

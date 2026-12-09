@@ -73,6 +73,11 @@ Ask:
   model-profile ask <profile> --user-message TEXT [--model MODEL] [--system-message TEXT]
   model-profile ask <profile> --message-file PATH [--model MODEL] [--system-message-file PATH]
 
+  A non-empty --system-message or --system-message-file overrides the
+  profile system message. Otherwise the profile system message is used when
+  set, falling back to "You are a helpful assistant." when it is not defined
+  or empty. Create and update prompt for the profile system message.
+
 Test:
   model-profile test
   model-profile test <profile> [--model MODEL]
@@ -92,6 +97,9 @@ Environment:
   MODEL_PROFILE_MAX_DIAGNOSTIC_BYTES=<bytes> Error diagnostic cap, default 4096, max 65536
 
 HTTP policy:
+  Request commands send stream: true by default and reassemble streamed
+  chat-completions or responses deltas; a single JSON response from a provider
+  that ignores streaming is still accepted.
   Requests ignore .curlrc, do not use proxies, use HTTPS (plain HTTP is
   allowed only for localhost and loopback), and do not follow redirects.
   Message files must be readable regular files; symlinks, FIFOs, devices,
@@ -126,7 +134,7 @@ MODEL_PROFILE_CLI_MODEL=''
 MODEL_PROFILE_CLI_INTERACTIVE=false
 MODEL_PROFILE_CLI_USER_MESSAGE=''
 MODEL_PROFILE_CLI_USER_MESSAGE_FILE=''
-MODEL_PROFILE_CLI_SYSTEM_MESSAGE='You are a helpful assistant.'
+MODEL_PROFILE_CLI_SYSTEM_MESSAGE=''
 MODEL_PROFILE_CLI_SYSTEM_MESSAGE_FILE=''
 
 enable_debug_logging() {
@@ -489,7 +497,7 @@ parse_model_profile_cli() {
   MODEL_PROFILE_CLI_INTERACTIVE=false
   MODEL_PROFILE_CLI_USER_MESSAGE=''
   MODEL_PROFILE_CLI_USER_MESSAGE_FILE=''
-  MODEL_PROFILE_CLI_SYSTEM_MESSAGE='You are a helpful assistant.'
+  MODEL_PROFILE_CLI_SYSTEM_MESSAGE=''
   MODEL_PROFILE_CLI_SYSTEM_MESSAGE_FILE=''
 
   while [ "${1:-}" = '--debug' ]; do
@@ -577,7 +585,8 @@ prompt_profile_fields() {
   local current_resource_name="${2:-}"
   local current_endpoint_url="${3:-}"
   local current_models="${4:-}"
-  local resource_name='' endpoint_url='' models=''
+  local current_system_message="${5:-}"
+  local resource_name='' endpoint_url='' models='' system_message='' default_system_message=''
 
   if provider_has_resource_name "$provider_type"; then
     resource_name=$(picotools_prompt_value 'Resource name' "$current_resource_name" true)
@@ -592,11 +601,17 @@ prompt_profile_fields() {
   models=$(picotools_prompt_value 'Models (comma-separated)' "$current_models" true)
   models=$(normalize_models_value "$models")
 
-  if ! validate_profile_schema_values candidate "$provider_type" "$resource_name" "$endpoint_url" "$models"; then
+  default_system_message="$current_system_message"
+  if [ -z "$default_system_message" ]; then
+    default_system_message=$(model_profile_default_system_message)
+  fi
+  system_message=$(picotools_prompt_value 'System message' "$default_system_message")
+
+  if ! validate_profile_schema_values candidate "$provider_type" "$resource_name" "$endpoint_url" "$models" "$system_message"; then
     return 1
   fi
 
-  printf '%s\001%s\001%s\n' "$resource_name" "$endpoint_url" "$models"
+  printf '%s\001%s\001%s\001%s\n' "$resource_name" "$endpoint_url" "$models" "$system_message"
 }
 
 select_profile_file() {
@@ -669,9 +684,9 @@ format_profile_summary_row() {
 
 print_profile_detail() {
   local file="$1"
-  local name provider_type resource_name endpoint_url endpoint models token_status token_path status
+  local name provider_type resource_name endpoint_url endpoint models system_message token_status token_path status
 
-  read_valid_profile_record "$file" name provider_type resource_name endpoint_url models || return 1
+  read_valid_profile_record "$file" name provider_type resource_name endpoint_url models system_message || return 1
   endpoint=$(provider_endpoint "$provider_type" "$resource_name" "$endpoint_url")
   token_path=$(token_file "$name")
 
@@ -692,13 +707,14 @@ print_profile_detail() {
     $'Endpoint URL	'"$(display_value "$endpoint_url")" \
     $'Endpoint	'"$(display_value "$endpoint")" \
     $'Models	'"$(display_value "$models")" \
+    $'System Message	'"$(display_value "$system_message")" \
     $'Token Stored	'"$token_status" \
     $'Config File	'"$file" \
     $'Token File	'"$token_path"
 }
 
 create_profile() {
-  local name file overwrite provider_type token resource_name endpoint_url models selected_fields status
+  local name file overwrite provider_type token resource_name endpoint_url models system_message selected_fields status
 
   picotools_ui_section 'Create Model Profile'
   picotools_ui_step 1 3 'Name the profile'
@@ -728,21 +744,23 @@ create_profile() {
   fi
   picotools_ui_step 2 3 'Choose provider and models'
   selected_fields=$(prompt_profile_fields "$provider_type") || return 1
-  IFS=$'\001' read -r resource_name endpoint_url models <<<"$selected_fields"
+  IFS=$'\001' read -r resource_name endpoint_url models system_message <<<"$selected_fields"
   token=$(picotools_prompt_secret_value 'API key' '' true)
 
   picotools_ui_step 3 3 'Save profile credentials'
   picotools_ui_summary 'Review Model Profile' \
     "Profile: ${name}" \
     "Provider: $(provider_type_label "$provider_type")" \
-    "Models: ${models}"
-  if ! publish_profile_transaction "$name" "$file" "$provider_type" "$resource_name" "$endpoint_url" "$models" write "$token"; then
+    "Models: ${models}" \
+    "System message: ${system_message}"
+  if ! publish_profile_transaction "$name" "$file" "$provider_type" "$resource_name" "$endpoint_url" "$models" "$system_message" write "$token"; then
     return 1
   fi
   picotools_ui_summary 'Model Profile Saved' \
     "Profile: ${name}" \
     "Provider: $(provider_type_label "$provider_type")" \
-    "Models: ${models}"
+    "Models: ${models}" \
+    "System message: ${system_message}"
   echo "Saved model profile '$name'."
 }
 
@@ -827,7 +845,7 @@ list_profile_models() {
 
 update_profile_file() {
   local file="$1"
-  local name provider_type resource_name endpoint_url models selected_fields
+  local name provider_type resource_name endpoint_url models system_message selected_fields
   local update_token token status
 
   require_valid_profile_file "$file" || return 1
@@ -838,6 +856,7 @@ update_profile_file() {
   resource_name=$(provider_resource_name_value "$file")
   endpoint_url=$(provider_endpoint_url_value "$file")
   models=$(provider_models_value "$file")
+  system_message=$(provider_system_message_value "$file")
 
   if provider_type=$(prompt_provider_type "$provider_type"); then
     :
@@ -850,8 +869,8 @@ update_profile_file() {
     picotools_cancel
     return 1
   fi
-  selected_fields=$(prompt_profile_fields "$provider_type" "$resource_name" "$endpoint_url" "$models") || return 1
-  IFS=$'\001' read -r resource_name endpoint_url models <<<"$selected_fields"
+  selected_fields=$(prompt_profile_fields "$provider_type" "$resource_name" "$endpoint_url" "$models" "$system_message") || return 1
+  IFS=$'\001' read -r resource_name endpoint_url models system_message <<<"$selected_fields"
 
   picotools_ui_step 2 2 'Review and save token changes'
   update_token=$(picotools_prompt_yes_no 'Update API key?' no)
@@ -865,14 +884,15 @@ update_profile_file() {
     "Profile: ${name}" \
     "Provider: $(provider_type_label "$provider_type")" \
     "Models: ${models}" \
+    "System message: ${system_message}" \
     "Token updated: ${update_token}"
 
   if [ "$update_token" = 'yes' ]; then
-    if ! publish_profile_transaction "$name" "$file" "$provider_type" "$resource_name" "$endpoint_url" "$models" write "$token"; then
+    if ! publish_profile_transaction "$name" "$file" "$provider_type" "$resource_name" "$endpoint_url" "$models" "$system_message" write "$token"; then
       return 1
     fi
   else
-    if ! publish_profile_transaction "$name" "$file" "$provider_type" "$resource_name" "$endpoint_url" "$models" keep; then
+    if ! publish_profile_transaction "$name" "$file" "$provider_type" "$resource_name" "$endpoint_url" "$models" "$system_message" keep; then
       return 1
     fi
   fi
@@ -880,7 +900,8 @@ update_profile_file() {
   picotools_ui_summary 'Model Profile Updated' \
     "Profile: ${name}" \
     "Provider: $(provider_type_label "$provider_type")" \
-    "Models: ${models}"
+    "Models: ${models}" \
+    "System message: ${system_message}"
   echo "Updated model profile '$name'."
 }
 
@@ -940,7 +961,7 @@ delete_profile() {
 }
 
 ask_provider_interactive() {
-  local file model status system_message user_message
+  local file model status system_message user_message default_system_message
 
   require_ask_tools
   picotools_ui_section 'Ask Model'
@@ -965,7 +986,11 @@ ask_provider_interactive() {
     return "$status"
   fi
   picotools_ui_step 2 2 'Enter prompt content'
-  system_message=$(picotools_prompt_value 'System message' 'You are a helpful assistant.')
+  default_system_message=$(provider_system_message_value "$file")
+  if [ -z "$default_system_message" ]; then
+    default_system_message=$(model_profile_default_system_message)
+  fi
+  system_message=$(picotools_prompt_value 'System message' "$default_system_message")
   user_message=$(picotools_prompt_value 'User message' '' true)
   provider_chat_completion "$file" "$model" "$system_message" "$user_message"
 }

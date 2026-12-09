@@ -34,7 +34,7 @@ chat_payload_size() {
     --arg model "$model" \
     --rawfile system_message "$system_message_file" \
     --rawfile user_message "$user_message_file" \
-    '{model: $model, messages: [{role: "system", content: $system_message}, {role: "user", content: $user_message}]}' >"$payload_file"
+    '{model: $model, messages: [{role: "system", content: $system_message}, {role: "user", content: $user_message}], stream: true}' >"$payload_file"
   size=$(wc -c <"$payload_file")
   rm -f "$system_message_file" "$user_message_file" "$payload_file"
   printf '%s\n' "$size"
@@ -53,6 +53,7 @@ chat_payload_size() {
   assert_eq "$(<"$MODEL_PROFILE_CURL_URL_LOG")" 'https://example-openai.openai.azure.com/openai/v1/chat/completions' 'ask should use the Azure OpenAI base URL'
   assert_secret_eq "$(<"$MODEL_PROFILE_CURL_AUTH_LOG")" 'Authorization: Bearer secret-openai-token' 'ask should send the stored API key as a bearer token'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.model' 'gpt-4o' 'ask should send the selected model'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'ask should request streaming by default'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a helpful assistant.' 'ask should send the default system message'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'Hello from test' 'ask should send the prompted user message'
   read_curl_args
@@ -151,6 +152,7 @@ chat_payload_size() {
   assert_eq "$(<"$MODEL_PROFILE_CURL_URL_LOG")" 'https://example-openai.openai.azure.com/openai/v1/chat/completions' 'test should use the provider chat completions endpoint'
   assert_secret_eq "$(<"$MODEL_PROFILE_CURL_AUTH_LOG")" 'Authorization: Bearer secret-openai-token' 'test should send the stored API key as a bearer token'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.model' 'gpt-5' 'test should use the default configured model when --model is omitted'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'test should request streaming by default'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a connection test. Reply with the single word OK.' 'test should send the fixed system message'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'Reply with OK.' 'test should send the fixed user message'
 }
@@ -173,6 +175,67 @@ chat_payload_size() {
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[1].content' 'User message loaded from file' 'ask should load the user message from a file'
   read_curl_args
   assert_curl_request_temp_files_removed
+}
+
+@test "ask uses the default system message when an override is empty" {
+  local empty_system_file output
+
+  empty_system_file="$TMP_HOME/empty-system-message.txt"
+  : >"$empty_system_file"
+
+  create_azure_openai_profile
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY='{"choices":[{"message":{"content":"empty override answer"}}]}' \
+    run_tool ask work-openai --model gpt-4o --system-message '' --message 'Hello fallback')
+  assert_eq "$output" 'empty override answer' 'ask should complete with an empty inline system override'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a helpful assistant.' 'empty inline system message should use the default'
+
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY='{"choices":[{"message":{"content":"empty file answer"}}]}' \
+    run_tool ask work-openai --model gpt-4o --system-message-file "$empty_system_file" --message 'Hello file fallback')
+  assert_eq "$output" 'empty file answer' 'ask should complete with an empty system message file'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a helpful assistant.' 'empty system message file should use the default'
+}
+
+@test "ask uses profile system message unless a CLI override is non-empty" {
+  local empty_system_file custom_system_file output
+
+  empty_system_file="$TMP_HOME/empty-profile-system.txt"
+  custom_system_file="$TMP_HOME/custom-profile-system.txt"
+  : >"$empty_system_file"
+  printf '%s' 'File override instructions' >"$custom_system_file"
+
+  create_azure_openai_profile work-openai secret-openai-token 'gpt-5, gpt-4o' 'Profile instructions'
+
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY='{"choices":[{"message":{"content":"profile omitted answer"}}]}' \
+    run_tool ask work-openai --model gpt-4o --message 'Hello omitted')
+  assert_eq "$output" 'profile omitted answer' 'ask should complete with the profile system message when no CLI system is given'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'Profile instructions' 'omitted CLI system should use the profile system message'
+
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY='{"choices":[{"message":{"content":"profile empty inline answer"}}]}' \
+    run_tool ask work-openai --model gpt-4o --system-message '' --message 'Hello empty inline')
+  assert_eq "$output" 'profile empty inline answer' 'ask should complete with an empty CLI system override'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'Profile instructions' 'empty CLI system should fall back to the profile system message'
+
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY='{"choices":[{"message":{"content":"profile empty file answer"}}]}' \
+    run_tool ask work-openai --model gpt-4o --system-message-file "$empty_system_file" --message 'Hello empty file')
+  assert_eq "$output" 'profile empty file answer' 'ask should complete with an empty CLI system file'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'Profile instructions' 'empty CLI system file should fall back to the profile system message'
+
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY='{"choices":[{"message":{"content":"cli override answer"}}]}' \
+    run_tool ask work-openai --model gpt-4o --system-message 'CLI instructions' --message 'Hello CLI override')
+  assert_eq "$output" 'cli override answer' 'ask should complete with a CLI system override'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'CLI instructions' 'non-empty CLI system should override the profile system message'
+
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY='{"choices":[{"message":{"content":"file override answer"}}]}' \
+    run_tool ask work-openai --model gpt-4o --system-message-file "$custom_system_file" --message 'Hello file override')
+  assert_eq "$output" 'file override answer' 'ask should complete with a CLI system file override'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'File override instructions' 'non-empty CLI system file should override the profile system message'
 }
 
 @test "message files must be safe readable regular files" {
@@ -219,7 +282,7 @@ chat_payload_size() {
   local user_message payload_size output
 
   user_message='payload edge prompt'
-  payload_size=$(chat_payload_size gpt-4o '' "$user_message")
+  payload_size=$(chat_payload_size gpt-4o 'You are a helpful assistant.' "$user_message")
   create_azure_openai_profile
 
   output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
@@ -228,6 +291,7 @@ chat_payload_size() {
     run_tool ask work-openai --model gpt-4o --system-message '' --message "$user_message")
 
   assert_eq "$output" 'payload edge answer' 'payload at the configured cap should be accepted'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.messages[0].content' 'You are a helpful assistant.' 'empty system message should fall back to the default before payload sizing'
   read_curl_args
   assert_curl_request_temp_files_removed
 
@@ -294,7 +358,7 @@ chat_payload_size() {
 @test "ask sends chat completion to gemini" {
   local output
 
-  printf 'gemini-main\n3\ngemini-2.5-pro, gemini-2.5-flash\ngemini-secret\n' |
+  printf 'gemini-main\n3\ngemini-2.5-pro, gemini-2.5-flash\n\ngemini-secret\n' |
     run_tool create >/dev/null 2>&1
 
   output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
@@ -312,7 +376,7 @@ chat_payload_size() {
 @test "ask sends chat completion to custom endpoint" {
   local output
 
-  printf 'custom-main\n4\nhttps://custom.example.com/openai/v1\ncustom-model, custom-model-2\ncustom-secret\n' |
+  printf 'custom-main\n4\nhttps://custom.example.com/openai/v1\ncustom-model, custom-model-2\n\ncustom-secret\n' |
     run_tool create >/dev/null 2>&1
 
   output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
@@ -329,7 +393,7 @@ chat_payload_size() {
 @test "custom request URL preserves validated scheme and authority" {
   local output request_url
 
-  printf 'custom-origin\n4\nhttps://api.custom.example.com:8443/openai/v1//nested\ncustom-model\ncustom-secret\n' |
+  printf 'custom-origin\n4\nhttps://api.custom.example.com:8443/openai/v1//nested\ncustom-model\n\ncustom-secret\n' |
     run_tool create >/dev/null 2>&1
 
   output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
@@ -345,7 +409,7 @@ chat_payload_size() {
 @test "ask sends responses request to custom-responses endpoint" {
   local output
 
-  printf 'responses-main\n5\nhttps://responses.example.com/openai/v1\nresponses-model, responses-model-2\nresponses-secret\n' |
+  printf 'responses-main\n5\nhttps://responses.example.com/openai/v1\nresponses-model, responses-model-2\n\nresponses-secret\n' |
     run_tool create >/dev/null 2>&1
 
   output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
@@ -356,14 +420,15 @@ chat_payload_size() {
   assert_eq "$(<"$MODEL_PROFILE_CURL_URL_LOG")" 'https://responses.example.com/openai/v1/responses' 'ask should use the configured responses endpoint URL'
   assert_secret_eq "$(<"$MODEL_PROFILE_CURL_AUTH_LOG")" 'Authorization: Bearer responses-secret' 'ask should send the custom-responses API key as a bearer token'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.model' 'responses-model-2' 'ask should send the selected responses model'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'responses ask should request streaming by default'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.input' 'Hello Responses' 'ask should send the prompted user message as input'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.instructions' 'Be terse' 'ask should send the system message as instructions'
 }
 
-@test "ask joins multiple responses output text parts and omits empty instructions" {
+@test "ask joins multiple responses output text parts and defaults empty instructions" {
   local output has_instructions
 
-  printf 'responses-multi\n5\nhttps://responses.example.com/openai/v1\nresponses-model\nresponses-secret\n' |
+  printf 'responses-multi\n5\nhttps://responses.example.com/openai/v1\nresponses-model\n\nresponses-secret\n' |
     run_tool create >/dev/null 2>&1
 
   output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
@@ -374,13 +439,14 @@ chat_payload_size() {
 second part' 'ask should join every responses output text part'
   assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.input' 'Hello Responses' 'ask should send the user message as input'
   has_instructions=$("$MODEL_PROFILE_REAL_JQ" -r 'has("instructions")' "$MODEL_PROFILE_CURL_BODY_LOG")
-  assert_eq "$has_instructions" 'false' 'ask should omit instructions for an empty system message'
+  assert_eq "$has_instructions" 'true' 'ask should send default instructions for an empty system message'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.instructions' 'You are a helpful assistant.' 'empty system message should fall back to the default instructions'
 }
 
 @test "custom responses endpoint appends the responses path without replacing authority" {
   local output request_url
 
-  printf 'responses-origin\n5\nhttps://api.responses.example.com:8443/openai/v1//nested\nresponses-model\nresponses-secret\n' |
+  printf 'responses-origin\n5\nhttps://api.responses.example.com:8443/openai/v1//nested\nresponses-model\n\nresponses-secret\n' |
     run_tool create >/dev/null 2>&1
 
   output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
@@ -392,10 +458,68 @@ second part' 'ask should join every responses output text part'
   assert_eq "$request_url" 'https://api.responses.example.com:8443/openai/v1//nested/responses' 'ask should append the responses path without replacing the endpoint authority'
 }
 
+@test "ask reassembles streamed chat completion deltas" {
+  local output
+
+  create_azure_openai_profile
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY=$'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\ndata: {"choices":[{"delta":{"content":"streamed "}}]}\n\ndata: {"choices":[{"delta":{"content":"answer"}}]}\n\ndata: {"choices":[],"usage":{"total_tokens":3}}\n\ndata: [DONE]\n' \
+    run_tool ask work-openai --model gpt-4o --message 'Hello from test')
+
+  assert_eq "$output" 'streamed answer' 'ask should reassemble streamed chat deltas into the final response text'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'chat ask should request streaming by default'
+  read_curl_args
+  assert_curl_request_temp_files_removed
+}
+
+@test "ask reassembles streamed responses deltas" {
+  local output
+
+  printf 'responses-main\n5\nhttps://responses.example.com/openai/v1\nresponses-model\n\nresponses-secret\n' |
+    run_tool create >/dev/null 2>&1
+
+  output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY=$'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"resp"}\n\nevent: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"onse"}\n\ndata: {"type":"response.completed","response":{"id":"resp_test"}}\n\ndata: [DONE]\n' \
+    run_tool ask responses-main --message 'Hello Responses')
+
+  assert_eq "$output" 'response' 'ask should reassemble streamed responses deltas into the final response text'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.stream' 'true' 'responses ask should request streaming by default'
+  assert_json_string_eq "$MODEL_PROFILE_CURL_BODY_LOG" '.input' 'Hello Responses' 'streamed responses ask should send the prompted user message as input'
+  read_curl_args
+  assert_curl_request_temp_files_removed
+}
+
+@test "streamed error event inside a successful response fails with its message" {
+  create_azure_openai_profile
+
+  run env PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY=$'data: {"choices":[{"delta":{"content":"partial answer"}}]}\n\ndata: {"error":{"message":"stream exploded"}}\n\ndata: [DONE]\n' \
+    "$MODEL_PROFILE_TOOL" ask work-openai --model gpt-4o --message 'Hello from test'
+
+  assert_eq "$status" 1 'streamed error event should return status 1'
+  assert_contains "$output" 'Error: stream exploded' 'streamed error event should report the server message'
+  assert_not_contains "$output" 'partial answer' 'partial streamed content should not be printed when a later error event arrives'
+  read_curl_args
+  assert_curl_request_temp_files_removed
+}
+
+@test "malformed streamed event fails with a bounded diagnostic" {
+  create_azure_openai_profile
+
+  run env PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \
+    MODEL_PROFILE_CURL_RESPONSE_BODY=$'data: {not json}\n\ndata: [DONE]\n' \
+    "$MODEL_PROFILE_TOOL" ask work-openai --model gpt-4o --message 'Hello from test'
+
+  assert_eq "$status" 1 'malformed streamed event should return status 1'
+  assert_contains "$output" 'Error: malformed streamed response' 'malformed streamed event should report a stable diagnostic'
+  read_curl_args
+  assert_curl_request_temp_files_removed
+}
+
 @test "ask CLI defaults to the first configured model" {
   local output
 
-  printf 'gemini-main\n3\ngemini-2.5-pro, gemini-2.5-flash\ngemini-secret\n' |
+  printf 'gemini-main\n3\ngemini-2.5-pro, gemini-2.5-flash\n\ngemini-secret\n' |
     run_tool create >/dev/null 2>&1
 
   output=$(PATH="$MODEL_PROFILE_STUB_BIN:$PATH" \

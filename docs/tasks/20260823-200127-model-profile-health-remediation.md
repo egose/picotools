@@ -857,3 +857,11 @@ Recommended agent allocation:
 - Any retained performance work has reproducible material improvement; otherwise it is explicitly deferred with evidence.
 - Help, README, tests, workflow behavior, and implementation agree.
 - An independent reviewer completes REVIEW-01 and records full repository and installed-artifact verification.
+
+## Cleanup Review
+
+Review: 2026-12-09
+- Disposition: retained as a completed historical record; no pending tasks remain in this file.
+- Evidence: SEC-01 implemented fail-closed credential reads; LIMIT-01 implemented bounded documented request defaults; TEST-01 deleted the former monolithic `tests/model-profile.bats` and split coverage into `tests/model-profile-*.bats`. The “Deferred Decisions Requiring Maintainer Input” section above is the pre-implementation planning record.
+- Supersession: NET-01’s stricter HTTPS-only endpoint selection was later superseded by commit `d5c4c97` (“allow local HTTP custom endpoints”), which permits plain HTTP only for localhost/loopback local proxies. Treat NET-01’s endpoint-policy evidence as historical for its revision; current policy is in `tools/lib/picotools/model-profile/provider.sh`, `tools/bin/model-profile` help, and `README.md`.
+- Remaining work: none tracked here.

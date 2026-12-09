@@ -66,7 +66,7 @@ EOF
   MODEL_PROFILE_TOOL="$install_root/bin/model-profile"
 
   write_model_profile_curl_fake
-  printf 'installed-openai\n1\nexample-openai\ngpt-5\ninstalled-token\n' |
+  printf 'installed-openai\n1\nexample-openai\ngpt-5\n\ninstalled-token\n' |
     "$MODEL_PROFILE_TOOL" create >/dev/null 2>&1
 
   output=$("$MODEL_PROFILE_TOOL" list)

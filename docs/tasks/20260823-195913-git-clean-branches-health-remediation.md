@@ -23,7 +23,7 @@ Make `git-clean-branches` fail closed while discovering and deleting refs, preve
 - Preserve the intentional contract that every unprotected local branch is force-deleted even when unmerged. Do not silently change local cleanup to merged-only behavior.
 - Preserve default-branch, current-branch, symbolic remote-HEAD, and linked-worktree protections. Revalidate protections immediately before mutation rather than trusting only the displayed plan.
 - Do not add rollback that rewrites commits or recreates refs at potentially stale object IDs. Prefer atomic compare-and-swap operations and precise outcome reporting.
-- Follow `.opencode/skills/bash-tool-conventions/SKILL.md`: keep direct shared-module declarations, installed-layout loading, standard flags, two-space formatting, and focused Bats coverage.
+- Follow the repository Bash tool conventions: keep direct shared-module declarations, installed-layout loading, standard flags, two-space formatting, and focused Bats coverage.
 - Avoid a generic branch-management framework. Extract only stable planning/application boundaries required for isolated tests or reuse.
 - Retain performance changes only when a reproducible benchmark shows a material improvement.
 
@@ -361,7 +361,7 @@ References:
 
 - `tools/bin/git-clean-branches:36-181`
 - `lib/picotools/git.sh:14-55`
-- `.opencode/skills/bash-tool-conventions/SKILL.md`
+- Repository Bash tool conventions.
 
 Implementation requirements:
 
@@ -596,3 +596,10 @@ Before choosing `git update-ref --stdin` transaction options or atomic push beha
 - Measured performance work is either retained with evidence or deferred without speculative production complexity.
 - `npm test`, `npm run check:syntax`, `npm run check:shellcheck`, `npm run check:format`, `pre-commit run --all-files`, and installed-layout smoke tests pass.
 - REVIEW-01 is completed by an independent reviewer, and all deferred decisions record rationale and residual risk.
+
+## Cleanup Review
+
+Review: 2026-12-09
+- Disposition: retained as a completed historical record; no pending executable tasks remain in this file.
+- Evidence: DISC-01 implemented tool-local authoritative default-branch resolution; STATE-01 implemented fail-closed atomic remote deletion with explicit leases and per-operation outcome reporting. The “Deferred Decisions” section above records the pre-implementation defaults considered for those tasks.
+- Remaining work: none tracked here. The minimum-Git-version subsection remains a documentation residual only if maintainers want an explicit supported-version floor recorded in help/README; it does not reopen the completed implementation tasks.

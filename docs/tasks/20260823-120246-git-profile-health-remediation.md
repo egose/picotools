@@ -32,7 +32,7 @@ Harden `git-profile` against unsafe filesystem state and partial mutations, make
 - Its focused test suite is one 1,632-line Bats file with shared fixtures and 46 scenarios (`tests/git-profile.bats:1-1632`).
 - The prior repository-profile/PAT task is complete and records its security and compatibility contracts in `docs/tasks/20260818-212431-repository-git-profile-pat-auth.md`.
 - Release and install layouts already include `tools/lib`, so tool-specific modules can be packaged without changing archive structure (`.github/workflows/test.yml:37-46`).
-- The repository Bash convention requires direct shared-module declarations, command checks, matching Bats coverage, syntax validation, formatting, and pre-commit (`.opencode/skills/bash-tool-conventions/SKILL.md`).
+- The repository Bash tool conventions require direct shared-module declarations, command checks, matching Bats coverage, syntax validation, formatting, and pre-commit.
 - Worktree at review time was clean (`git status --short` produced no output).
 
 ## Baseline Verification
@@ -869,3 +869,10 @@ SEC-01 can begin with path and atomic-write regressions before decision 1. STATE
 - Performance work is evidence-based and may be deferred without production churn.
 - Dependencies, README/help contracts, workflows, installed layout, and runtime behavior agree.
 - Targeted and full verification pass, and the independent reviewer records completion evidence in this file.
+
+## Cleanup Review
+
+Review: 2026-12-09
+- Disposition: retained as a mixed-status historical record. Every task is completed except PERF-01, which remains deferred with benchmark evidence and no retained production optimization.
+- Evidence: SEC-01 implemented fail-closed PAT reads with explicit-write repair; STATE-01 implemented generated-material rollback (SSH removed, GPG retained with fingerprint reported); SCHEMA-01 documented saved profiles as tool-owned; SSH-01 implemented `picotools.sshKeyPath` with narrow legacy parsing. The “Deferred Decisions Requiring Maintainer Input” section above is the pre-implementation planning record, not a current blocker list.
+- Remaining work: PERF-01 only, and only if a future benchmark demonstrates a material wall-clock gain.
