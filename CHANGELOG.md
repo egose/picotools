@@ -1,3 +1,10 @@
+## [0.61.0](https://github.com/egose/picotools/compare/v0.60.0...v0.61.0) (2026-12-09)
+
+### Features
+
+* **model-profile:** add profile-level system message ([0f6af1b](https://github.com/egose/picotools/commit/0f6af1b699496cc3e83de756bcd57aa4c8abd5e1))
+* **model-profile:** enable streaming responses by default ([552276c](https://github.com/egose/picotools/commit/552276c2b368ca8d383dc7ed0a50e2803a819633))
+
 ## [0.60.0](https://github.com/egose/picotools/compare/v0.59.0...v0.60.0) (2026-11-13)
 
 ### Features
